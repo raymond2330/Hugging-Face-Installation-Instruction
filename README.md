@@ -149,6 +149,145 @@ Options (**none applied yet**):
 
 - Turn off thinking for simple tasks, to generate fewer tokens.
 
+## **7. Use the model from another device**
+
+One PC (the **server**) runs Ollama and the model. Other devices (the **clients**) connect to it. The server's GPU sets the speed. OpenCode still reads and edits files on the client.
+
+| | Current setup |
+|---|---|
+| Server | `node3`, Tailscale `100.94.80.20`, LAN `192.168.252.193`, Ollama 0.23.2 |
+| Client | This ThinkStation P3, Tailscale `100.107.69.52`, LAN `192.168.252.116` |
+
+Prefer the Tailscale address: it is encrypted and also works away from home. The LAN address is unencrypted. Ignore `172.17.0.1` (Docker's internal address).
+
+### **7.1 Server setup** (Linux with systemd; already reachable on node3)
+
+1. Install Ollama, and Tailscale if you use it. Copy over the GGUF and `Modelfile`, then change `FROM` to the GGUF's new path.
+
+2. Build and check the model:
+
+   ```
+   ollama create qwen38-coder -f Modelfile
+   ollama show qwen38-coder
+   ```
+
+3. Allow network access. Run `sudo systemctl edit ollama` and add **one** of these:
+
+   ```
+   [Service]
+   Environment="OLLAMA_HOST=0.0.0.0:11434"
+   ```
+
+   This listens on every network. To listen on Tailscale only (safer), use the server's Tailscale IP:
+
+   ```
+   [Service]
+   Environment="OLLAMA_HOST=100.94.80.20:11434"
+   ```
+
+   With Tailscale only, `ollama` commands on the server also need `OLLAMA_HOST=100.94.80.20:11434`, and Ollama may fail to start at boot until Tailscale is up.
+
+4. Restart and find the addresses:
+
+   ```
+   sudo systemctl restart ollama
+   hostname -I
+   tailscale ip -4
+   ```
+
+### **7.2 Security**
+
+Ollama has no password by default: any device that can reach the port may use or delete models. **Never forward port 11434 on the router.**
+
+If listening on `0.0.0.0` with `ufw`, allow only known clients:
+
+```
+sudo ufw allow from <CLIENT_IP> to any port 11434 proto tcp
+sudo ufw status
+```
+
+`ufw` must be active, with no broader rule for 11434. Over SSH, allow SSH before enabling it. Tailscale may add its own firewall rules that bypass `ufw`, so restrict Tailscale devices with Tailscale access controls.
+
+### **7.3 Add a Linux client**
+
+1. For the Tailscale address, install Tailscale and join the same network:
+
+   ```
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up
+   ```
+
+2. Test the connection (should list `qwen38-coder`):
+
+   ```
+   curl http://100.94.80.20:11434/api/tags
+   ```
+
+3. Configure OpenCode. Install it on the client, then put this in `~/.config/opencode/opencode.json` (if the file exists, merge in the `provider` entry):
+
+   ```json
+   {
+     "$schema": "https://opencode.ai/config.json",
+     "provider": {
+       "ollama-node3": {
+         "npm": "@ai-sdk/openai-compatible",
+         "name": "Ollama (node3)",
+         "options": { "baseURL": "http://100.94.80.20:11434/v1" },
+         "models": {
+           "qwen38-coder": {
+             "name": "Qwen3.8 27B (node3)",
+             "tool_call": true,
+             "limit": { "context": 32768, "output": 8192 }
+           }
+         }
+       }
+     }
+   }
+   ```
+
+4. Restart OpenCode and select `ollama-node3/qwen38-coder`, or run:
+
+   ```
+   opencode run -m ollama-node3/qwen38-coder "your prompt"
+   ```
+
+   On this ThinkStation, `ollama/qwen38-coder` is the slow local copy.
+
+5. Optional terminal shortcut (needs Ollama installed on the client):
+
+   ```
+   echo "alias ollama3='OLLAMA_HOST=100.94.80.20:11434 ollama'" >> ~/.bashrc
+   source ~/.bashrc
+   ollama3 run qwen38-coder
+   ```
+
+### **7.4 Windows or phone clients** (not tested)
+
+- **Windows:** install Tailscale and sign in to the same network. Use the same OpenCode config, normally at `%USERPROFILE%\.config\opencode\opencode.json`. In PowerShell:
+
+  ```
+  curl.exe http://100.94.80.20:11434/api/tags
+  $env:OLLAMA_HOST="100.94.80.20:11434"; ollama run qwen38-coder
+  ```
+
+- **Phone:** install Tailscale, then use a chat app that supports Ollama, with server URL `http://100.94.80.20:11434`.
+
+### **7.5 Measured speed** (2026-12-01, 32K context, one run each)
+
+| | ThinkStation (local) | node3 |
+|---|---|---|
+| Model on GPU | 50% | 100% |
+| Reading prompt | 235 tok/s | 577 tok/s |
+| Writing reply | 2.4 tok/s | 18.8 tok/s |
+| OpenCode file-read test | 3 min 5 s | 44 s |
+
+### **7.6 Troubleshooting**
+
+- **Connection refused:** check that Ollama is running on the server, and its `OLLAMA_HOST`.
+- **Timeout:** check that the server is on, `tailscale status`, and the firewall.
+- **Slow:** run `ollama ps` against the server. `PROCESSOR` should say `100% GPU`.
+- **Model missing in OpenCode:** run `opencode models` and restart OpenCode.
+
 ## **Your resulting directory**
 
 ```
@@ -163,3 +302,4 @@ Options (**none applied yet**):
 ```
 
 **OpenCode now works with the locally running Qwen3.8 model** (`ollama/qwen38-coder`), so it can inspect, edit, debug, and execute code in your research projects.
+      
